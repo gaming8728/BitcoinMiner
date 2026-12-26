@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { createClient } from '@libsql/client/web';
 
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const googleKeys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const clientId = '558316321348-k5icb6gqa3b999v9n3gptko2dun0nhft.apps.googleusercontent.com';
+
 const origins = new Set([
   'https://gaming8728.github.io',
   'https://bitcoinminer-tau.vercel.app',
@@ -63,8 +68,28 @@ export default async function handler(req, res) {
     return respond(res, 405, { error: 'method' });
   }
   const key = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')?.[1];
-  if (!key) return respond(res, 401, { error: 'key' });
-  const player = createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex');
+  let player, email;
+  if (key) {
+    player = createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex');
+  } else {
+    const token = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(req.headers.authorization || '')?.[1];
+    if (!token) return respond(res, 401, { error: 'credential' });
+    try {
+      const { payload } = await jwtVerify(token, googleKeys, {
+        algorithms: ['RS256'], audience: clientId,
+        issuer: ['accounts.google.com', 'https://accounts.google.com'],
+        requiredClaims: ['exp', 'sub', 'email'],
+      });
+      if (!payload.sub || !payload.email || payload.email_verified !== true)
+        return respond(res, 401, { error: 'account' });
+      player = 'google:' + createHash('sha256').update(payload.sub).digest('hex');
+      email = payload.email;
+    } catch (error) {
+      if (error instanceof TypeError || error.code === 'ERR_JWKS_TIMEOUT')
+        return respond(res, 503, { error: 'google_unavailable' });
+      return respond(res, 401, { error: 'credential' });
+    }
+  }
   const rawSlot = req.query.slot;
   const slot = typeof rawSlot === 'string' && /^[1-9][0-9]{0,9}$/.test(rawSlot)
     ? Number(rawSlot) : 0;
@@ -109,7 +134,7 @@ export default async function handler(req, res) {
         sql: 'SELECT slot, revision, updated_at FROM cloud_saves WHERE player = ? ORDER BY slot',
         args: [player],
       });
-      return respond(res, 200, { slots: result.rows });
+      return respond(res, 200, { slots: result.rows, email });
     }
     const result = await db.execute({
       sql: 'SELECT slot, revision, updated_at, snapshot FROM cloud_saves WHERE player = ? AND slot = ?',

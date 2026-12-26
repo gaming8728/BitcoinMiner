@@ -18,25 +18,26 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
 #cloud-panel h2{margin:0 0 12px}
 #cloud-panel p{margin:10px 0}
 #cloud-panel label{display:block;margin:10px 0 4px}
-#cloud-panel input,#cloud-panel select{box-sizing:border-box;width:100%;padding:8px;font:inherit}
+#cloud-panel select{box-sizing:border-box;width:100%;padding:8px;font:inherit}
 #cloud-open,#cloud-panel button{background:#244258;color:#fff;border:1px solid #698197;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
 #cloud-panel button{margin:6px 4px 0 0}
 #cloud-panel button:disabled{opacity:.5;cursor:default}
 #cloud-status{color:#a8dfd8;min-height:1.4em}
+#cloud-account{overflow-wrap:anywhere;color:#52e0ce}
 </style>
 </head>
 <body>
 <canvas id="unity-canvas" tabindex="0" aria-label="Bitcoin Miner"></canvas>
 <div id="loading"><strong>BITCOIN <span>MINER</span></strong><progress max="1" value="0"></progress><div role="status">正在載入礦場…</div></div>
-<button id="cloud-open" type="button" hidden>雲端存檔</button>
+<button id="cloud-open" type="button" hidden>登入 / 雲端存檔</button>
 <dialog id="cloud-panel" aria-labelledby="cloud-title">
   <h2 id="cloud-title">雲端存檔</h2>
-  <p>保留同步金鑰，即可在其他瀏覽器讀取你的存檔。</p>
-  <label for="cloud-key">同步金鑰</label>
-  <input id="cloud-key" type="password" autocomplete="off" spellcheck="false" maxlength="64">
-  <button id="cloud-generate" type="button">建立金鑰</button>
-  <button id="cloud-copy" type="button">複製金鑰</button>
-  <button id="cloud-connect" type="button">使用金鑰</button>
+  <div id="cloud-google">載入 Google 登入中…</div>
+  <div id="cloud-account" hidden>
+    <span id="cloud-email"></span>
+    <button id="cloud-logout" type="button">登出</button>
+    <p>登出後，本機存檔仍會保留。</p>
+  </div>
   <label for="cloud-slots">雲端存檔槽</label>
   <select id="cloud-slots"></select>
   <button id="cloud-upload" type="button">備份目前存檔</button>
@@ -44,7 +45,7 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
   <p id="cloud-status" role="status"></p>
   <form method="dialog"><button type="submit">關閉</button></form>
 </dialog>
-<script src="cloud-save.js?v=3d9260f5277def16"></script>
+<script src="cloud-save.js?v=1cf42802e34715fd"></script>
 <script src="Build/WebGL.loader.js?v=68bbcc00cdf5569c"></script>
 <script>
 const canvas=document.querySelector("canvas"), loading=document.querySelector("#loading");
