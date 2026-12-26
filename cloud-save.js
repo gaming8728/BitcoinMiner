@@ -6,9 +6,6 @@
   const legacyAccountSlots = 'bitcoinminer.accountCloudSlots';
   const element = name => document.getElementById('cloud-' + name);
   const panel = element('panel');
-  const time = element('time');
-  const upload = element('upload');
-  const restore = element('restore');
   const status = element('status');
   const google = element('google');
   const googleStatus = element('google-status');
@@ -53,19 +50,22 @@
     return owner ? owner === identity.id : identity !== guest || !load(legacyAccountSlots)?.length;
   }
 
-  function update() {
+  function syncBackupTime() {
     const identity = account || guest;
+    const time = identity.backup
+      ? new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        .format(new Date(identity.backup.updated_at))
+      : '';
+    if (game && target) game.SendMessage(target, 'CloudSetBackupTime', time);
+  }
+
+  function update() {
     element('account').hidden = !account;
     element('email').textContent = account?.email || '';
     google.hidden = Boolean(account);
     external.hidden = Boolean(account);
     logout.disabled = Boolean(job);
-    upload.disabled = Boolean(job) || !identity.loaded || !mayUpload(identity);
-    restore.disabled = Boolean(job) || !identity.loaded || !identity.backup || !mayUpload(identity);
-    time.textContent = identity.backup
-      ? new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-        .format(new Date(identity.backup.updated_at))
-      : '尚無備份';
+    queueMicrotask(syncBackupTime);
   }
 
   function perform(action, background = false) {
@@ -123,19 +123,12 @@
     return data;
   }
 
-  async function showBackup() {
-    const identity = account || await guestIdentity();
-    await refresh(identity);
-    status.textContent = !mayUpload(identity) ? '請登入這份本機進度原本使用的帳號。'
-      : identity.backup ? '已載入雲端備份。' : '目前沒有雲端備份。';
-  }
-
   async function signIn(token) {
     googleStatus.textContent = '';
     const result = await request(token);
     if (!result.email || !result.profile) throw new Error('無法確認 Google 帳號。');
     account = { id: result.profile, token, email: result.email, backup: result.backup, loaded: true };
-    status.textContent = result.backup ? '已登入。可還原或更新整組存檔。' : '已登入。';
+    status.textContent = '已登入。';
   }
 
   function callGame(method, argument) {
@@ -200,7 +193,7 @@
   function start() {
     if (!game || !target || started || !supportedOrigins.includes(location.origin)) return;
     started = true;
-    guestIdentity().then(refresh).catch(() => {});
+    guestIdentity().then(refresh).then(syncBackupTime).catch(() => {});
     setInterval(backupInBackground, 60000);
     setTimeout(backupInBackground, 15000);
   }
@@ -291,11 +284,11 @@
         if (panel.open) game.SendMessage(target, 'CloudCaptureInput', '0');
       });
       external.href = location.href;
-      if (job) void job.then(() => {
-        if (panel.open && !job) void perform(showBackup);
-      });
-      else void perform(showBackup);
+      status.textContent = '';
       loadGoogleButton();
+    },
+    manageBackup(action) {
+      queueMicrotask(() => void manageBackup(action));
     },
   };
 
@@ -306,30 +299,40 @@
   logout.addEventListener('click', () => perform(async () => {
     account = undefined;
     window.google?.accounts?.id?.disableAutoSelect();
-    await showBackup();
+    await refresh(await guestIdentity());
+    status.textContent = '已登出。';
   }));
-  upload.addEventListener('click', () => perform(async () => {
-    const identity = account || await guestIdentity();
-    if (!mayUpload(identity)) throw new Error('請登入這份本機進度原本使用的帳號。');
-    const snapshot = await callGame('CloudBackup');
-    if (!snapshot) throw new Error('無法讀取所有本機存檔。');
-    const previous = identity.backup;
-    if (previous && !window.confirm('要用全部本機存檔更新這份雲端備份嗎？')) {
-      status.textContent = '已取消備份。';
-      return;
-    }
-    const saved = await request(identity.token, { snapshot, revision: previous?.revision || 0 });
-    record(identity, saved, snapshot);
-    status.textContent = '已備份全部存檔。';
-  }));
-  restore.addEventListener('click', () => perform(async () => {
-    const identity = account || await guestIdentity();
-    if (!mayUpload(identity)) throw new Error('請登入這份本機進度原本使用的帳號。');
-    const saved = await request(identity.token, { download: true });
-    const count = await callGame('CloudRestore', saved.snapshot);
-    if (!count) throw new Error('無法還原這份備份，本機進度已保留。');
-    record(identity, saved, saved.snapshot);
-    status.textContent = '已還原 ' + count + ' 個存檔，原有存檔已保留。';
-  }));
+
+  async function manageBackup(action) {
+    while (job) await job;
+    const sceneTarget = target;
+    await perform(async () => {
+      let message = '', restored = false;
+      try {
+        const identity = account || await guestIdentity();
+        if (action === 'refresh') {
+          await refresh(identity);
+        } else if (!mayUpload(identity)) {
+          message = '請登入這份本機進度原本使用的帳號。';
+        } else if (action === 'upload') {
+          const snapshot = await callGame('CloudBackup');
+          if (!snapshot) throw new Error('無法讀取所有本機存檔。');
+          const saved = await request(identity.token, { snapshot, revision: identity.backup?.revision || 0 });
+          record(identity, saved, snapshot);
+          message = '已備份全部存檔到雲端。';
+        } else if (action === 'restore') {
+          const saved = await request(identity.token, { download: true });
+          const count = await callGame('CloudRestore', saved.snapshot);
+          if (!count) throw new Error('無法還原這份備份。');
+          restored = true;
+          record(identity, saved, saved.snapshot);
+        }
+      } catch (error) {
+        message = error.message || '無法讀寫雲端備份。';
+      } finally {
+        if (!restored) game.SendMessage(sceneTarget, 'CloudSaveFinished', message);
+      }
+    }, true);
+  }
   update();
 })();

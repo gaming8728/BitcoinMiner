@@ -18,7 +18,6 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
 #cloud-panel p{margin:10px 0}
 #cloud-panel label{display:block;margin:10px 0 4px}
 #cloud-panel a{color:#a8dfd8}
-#cloud-time{display:block;margin:12px 0 4px;color:#a8dfd8}
 #cloud-panel button{background:#244258;color:#fff;border:1px solid #698197;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
 #cloud-panel button{margin:6px 4px 0 0}
 #cloud-panel button:disabled{opacity:.5;cursor:default}
@@ -30,7 +29,7 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
 <canvas id="unity-canvas" tabindex="0" aria-label="Bitcoin Miner"></canvas>
 <div id="loading"><strong>BITCOIN <span>MINER</span></strong><progress max="1" value="0"></progress><div role="status">正在載入礦場…</div></div>
 <dialog id="cloud-panel" aria-labelledby="cloud-title">
-  <h2 id="cloud-title">雲端存檔</h2>
+  <h2 id="cloud-title">Google 帳號</h2>
   <div id="cloud-google">載入 Google 登入中…</div>
   <p id="cloud-google-status" role="status"></p>
   <a id="cloud-external" target="_blank" rel="noopener">在新分頁開啟遊戲</a>
@@ -39,13 +38,10 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
     <button id="cloud-logout" type="button">登出</button>
     <p>登出後，本機存檔仍會保留。</p>
   </div>
-  <output id="cloud-time" aria-label="最近備份時間"></output>
-  <button id="cloud-upload" type="button">備份全部存檔</button>
-  <button id="cloud-restore" type="button">還原全部存檔</button>
   <p id="cloud-status" role="status"></p>
   <form method="dialog"><button type="submit">關閉</button></form>
 </dialog>
-<script src="cloud-save.js?v=a8633690a3f20420"></script>
+<script src="cloud-save.js?v=34b69f97ae29b9da"></script>
 <script src="Build/WebGL.loader.js?v=68bbcc00cdf5569c"></script>
 <script>
 const canvas=document.querySelector("canvas"), loading=document.querySelector("#loading");
@@ -57,9 +53,9 @@ function failed(error){
 if(typeof createUnityInstance!=="function") failed("Loader unavailable");
 else createUnityInstance(canvas,{
   autoSyncPersistentDataPath:true,
-  dataUrl:"Build/WebGL.data.unityweb?v=b580862613068f06",
-  frameworkUrl:"Build/WebGL.framework.js.unityweb?v=bbdf0e5a7bbb5e39",
-  codeUrl:"Build/WebGL.wasm.unityweb?v=ef3be0e698a5c9b6",
+  dataUrl:"Build/WebGL.data.unityweb?v=9285e1cd518e0498",
+  frameworkUrl:"Build/WebGL.framework.js.unityweb?v=8ed1b51cc6ea6780",
+  codeUrl:"Build/WebGL.wasm.unityweb?v=1d410fdbc87b9ff4",
   streamingAssetsUrl:"StreamingAssets",
   companyName:"TLOD",
   productName:"BitcoinMiner",
