@@ -82,5 +82,7 @@
   });
   function flush() { if (game && target) game.SendMessage(target,'CloudBackup'); }
   window.addEventListener('pagehide', flush);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  // Mobile browsers may suspend the tab before pagehide can run.
+  if (navigator.maxTouchPoints > 0)
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
 })();
