@@ -17,7 +17,8 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
 #cloud-panel h2{margin:0 0 12px}
 #cloud-panel p{margin:10px 0}
 #cloud-panel label{display:block;margin:10px 0 4px}
-#cloud-panel select{box-sizing:border-box;width:100%;padding:8px;font:inherit}
+#cloud-panel a{color:#a8dfd8}
+#cloud-time{display:block;margin:12px 0 4px;color:#a8dfd8}
 #cloud-panel button{background:#244258;color:#fff;border:1px solid #698197;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
 #cloud-panel button{margin:6px 4px 0 0}
 #cloud-panel button:disabled{opacity:.5;cursor:default}
@@ -31,19 +32,20 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
 <dialog id="cloud-panel" aria-labelledby="cloud-title">
   <h2 id="cloud-title">雲端存檔</h2>
   <div id="cloud-google">載入 Google 登入中…</div>
+  <p id="cloud-google-status" role="status"></p>
+  <a id="cloud-external" target="_blank" rel="noopener">在新分頁開啟遊戲</a>
   <div id="cloud-account" hidden>
     <span id="cloud-email"></span>
     <button id="cloud-logout" type="button">登出</button>
     <p>登出後，本機存檔仍會保留。</p>
   </div>
-  <label for="cloud-slots">雲端存檔槽</label>
-  <select id="cloud-slots"></select>
-  <button id="cloud-upload" type="button">備份目前存檔</button>
-  <button id="cloud-restore" type="button">還原到新存檔槽</button>
+  <output id="cloud-time" aria-label="最近備份時間"></output>
+  <button id="cloud-upload" type="button">備份全部存檔</button>
+  <button id="cloud-restore" type="button">還原全部存檔</button>
   <p id="cloud-status" role="status"></p>
   <form method="dialog"><button type="submit">關閉</button></form>
 </dialog>
-<script src="cloud-save.js?v=70488fb8503013f3"></script>
+<script src="cloud-save.js?v=a8633690a3f20420"></script>
 <script src="Build/WebGL.loader.js?v=68bbcc00cdf5569c"></script>
 <script>
 const canvas=document.querySelector("canvas"), loading=document.querySelector("#loading");
@@ -55,9 +57,9 @@ function failed(error){
 if(typeof createUnityInstance!=="function") failed("Loader unavailable");
 else createUnityInstance(canvas,{
   autoSyncPersistentDataPath:true,
-  dataUrl:"Build/WebGL.data.unityweb?v=079b101f88db0b32",
-  frameworkUrl:"Build/WebGL.framework.js.unityweb?v=0cc1dc9616689bec",
-  codeUrl:"Build/WebGL.wasm.unityweb?v=2be3479feac7dfa1",
+  dataUrl:"Build/WebGL.data.unityweb?v=b580862613068f06",
+  frameworkUrl:"Build/WebGL.framework.js.unityweb?v=bbdf0e5a7bbb5e39",
+  codeUrl:"Build/WebGL.wasm.unityweb?v=ef3be0e698a5c9b6",
   streamingAssetsUrl:"StreamingAssets",
   companyName:"TLOD",
   productName:"BitcoinMiner",

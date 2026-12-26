@@ -52,6 +52,19 @@ function validSnapshot(snapshot) {
   }
 }
 
+function validBundle(snapshot) {
+  try {
+    const bundle = JSON.parse(snapshot);
+    if (!bundle?.slots || Array.isArray(bundle.slots) || typeof bundle.slots !== 'object' ||
+        !Number.isInteger(bundle.active) || !Object.hasOwn(bundle.slots, bundle.active)) return false;
+    return Object.entries(bundle.slots).every(([slot, save]) =>
+      /^[1-9][0-9]{0,9}$/.test(slot) && Number(slot) <= 2147483647 &&
+      typeof save === 'string' && validSnapshot(save));
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Vary', 'Origin');
@@ -90,10 +103,12 @@ export default async function handler(req, res) {
       return respond(res, 401, { error: 'credential' });
     }
   }
+  const bundle = req.query.bundle === '1';
   const rawSlot = req.query.slot;
   const slot = typeof rawSlot === 'string' && /^[1-9][0-9]{0,9}$/.test(rawSlot)
     ? Number(rawSlot) : 0;
-  if (slot > 2147483647 || (slot === 0 && (rawSlot !== undefined || req.method === 'PUT'))) {
+  if (slot > 2147483647 || (bundle && rawSlot !== undefined) ||
+      (!bundle && slot === 0 && (rawSlot !== undefined || req.method === 'PUT'))) {
     return respond(res, 400, { error: 'slot' });
   }
 
@@ -110,7 +125,7 @@ export default async function handler(req, res) {
       if (Buffer.byteLength(snapshot, 'utf8') > maxSaveBytes) {
         return respond(res, 413, { error: 'size' });
       }
-      if (!validSnapshot(snapshot)) return respond(res, 400, { error: 'save' });
+      if (!(bundle ? validBundle(snapshot) : validSnapshot(snapshot))) return respond(res, 400, { error: 'save' });
       const db = await openDatabase();
       const result = await db.execute(revision === 0 ? {
         sql: `INSERT INTO cloud_saves (player, slot, snapshot, revision)
@@ -129,9 +144,47 @@ export default async function handler(req, res) {
     }
 
     const db = await openDatabase();
+    if (bundle) {
+      const download = req.query.snapshot === '1';
+      const { rows: current } = await db.execute({
+        sql: download
+          ? 'SELECT revision, updated_at, snapshot FROM cloud_saves WHERE player = ? AND slot = 0'
+          : 'SELECT revision, updated_at FROM cloud_saves WHERE player = ? AND slot = 0',
+        args: [player],
+      });
+      let backup = current[0] ?? null;
+      if (!backup && download) {
+        const { rows: legacy } = await db.execute({
+          sql: 'SELECT slot, updated_at, snapshot FROM cloud_saves WHERE player = ? AND slot > 0 ORDER BY updated_at DESC, slot',
+          args: [player],
+        });
+        if (!legacy.length) return respond(res, 404, { error: 'missing' });
+        backup = {
+          revision: 0,
+          updated_at: legacy[0].updated_at,
+          snapshot: JSON.stringify({
+            active: legacy[0].slot,
+            slots: Object.fromEntries(legacy.map(row => [row.slot, row.snapshot])),
+          }),
+        };
+      }
+      if (download) return respond(res, 200, { ...backup, email });
+      if (!backup) {
+        const { rows: legacy } = await db.execute({
+          sql: 'SELECT MAX(updated_at) AS updated_at FROM cloud_saves WHERE player = ? AND slot > 0',
+          args: [player],
+        });
+        if (legacy[0]?.updated_at) backup = { revision: 0, updated_at: legacy[0].updated_at };
+      }
+      return respond(res, 200, {
+        backup,
+        email,
+        profile: email ? player : undefined,
+      });
+    }
     if (slot === 0) {
       const result = await db.execute({
-        sql: 'SELECT slot, revision, updated_at FROM cloud_saves WHERE player = ? ORDER BY slot',
+        sql: 'SELECT slot, revision, updated_at FROM cloud_saves WHERE player = ? AND slot > 0 ORDER BY slot',
         args: [player],
       });
       return respond(res, 200, { slots: result.rows, email });
