@@ -10,7 +10,7 @@
   const google = element('google');
   const googleStatus = element('google-status');
   const external = element('external');
-  const logout = element('logout');
+  let candidate, loginResult = '', attempt = 0;
   const guest = { id: '', token: '', loaded: false, backup: null };
   let account, game, target, pending, job, queuedLogin, exitUpload, googleTimer;
   let started = false, capturingExit = false, googleLoaded = false;
@@ -60,11 +60,6 @@
   }
 
   function update() {
-    element('account').hidden = !account;
-    element('email').textContent = account?.email || '';
-    google.hidden = Boolean(account);
-    external.hidden = Boolean(account);
-    logout.disabled = Boolean(job);
     queueMicrotask(syncBackupTime);
   }
 
@@ -107,10 +102,10 @@
       throw new Error('無法連線到雲端存檔，請稍後再試。');
     }
     if (response.status === 401) {
-      if (token === account?.token) account = undefined;
-      throw new Error('Google 登入已失效或驗證失敗，請重新登入。');
+      if (token === account?.token) account.loaded = false;
+      throw new Error('Google 登入已失效或驗證失敗，請登出後重新登入。');
     }
-    if (response.status === 409) throw new Error('雲端備份已更新。請重開帳號面板再確認。');
+    if (response.status === 409) throw new Error('雲端備份已更新。請重開存檔頁面再確認。');
     if (response.status === 413) throw new Error('全部存檔超過雲端備份的 1 MB 上限。');
     if (!response.ok) throw new Error('目前無法讀寫雲端備份，請稍後再試。');
     return response.json();
@@ -124,11 +119,15 @@
   }
 
   async function signIn(token) {
+    if (!panel.open) return;
+    const current = attempt;
     googleStatus.textContent = '';
     const result = await request(token);
     if (!result.email || !result.profile) throw new Error('無法確認 Google 帳號。');
-    account = { id: result.profile, token, email: result.email, backup: result.backup, loaded: true };
-    status.textContent = '已登入。';
+    if (!panel.open || attempt !== current) return;
+    candidate = { id: result.profile, token, email: result.email, backup: result.backup, loaded: true };
+    loginResult = JSON.stringify({ id: candidate.id, email: candidate.email, hasBackup: !!candidate.backup });
+    panel.close();
   }
 
   function callGame(method, argument) {
@@ -163,7 +162,7 @@
     identity.last = comparable(snapshot);
     store(namespace(identity) + '.revision', receipt.revision);
     store(namespace(identity) + '.pending', null);
-    if (identity !== guest) store(ownerName, identity.id);
+    if (identity === account) store(ownerName, identity.id);
   }
 
   async function backupInBackground() {
@@ -245,7 +244,7 @@
         use_fedcm_for_button: true,
         callback: ({ credential }) => {
           clearTimeout(googleTimer);
-          if (!credential) return;
+          if (!credential || !panel.open) return;
           if (job) queuedLogin = credential;
           else void perform(() => signIn(credential));
         },
@@ -267,8 +266,10 @@
 
   window.minerCloud = {
     bind(instance) { game = instance; update(); start(); },
-    ready(gameObject) {
+    ready(gameObject, separateGuest) {
+      if (separateGuest) store(ownerName, null);
       target = gameObject;
+      queueMicrotask(syncBackupTime);
       if (panel.open && game) queueMicrotask(() => game.SendMessage(target, 'CloudCaptureInput', '0'));
       start();
     },
@@ -279,6 +280,10 @@
     restored(count) { pending?.(count); },
     openAccount() {
       if (!game || !target || panel.open) return;
+      candidate = undefined;
+      attempt++;
+      loginResult = '';
+      googleStatus.textContent = '';
       panel.showModal();
       queueMicrotask(() => {
         if (panel.open) game.SendMessage(target, 'CloudCaptureInput', '0');
@@ -287,6 +292,17 @@
       status.textContent = '';
       loadGoogleButton();
     },
+    selectAccount(key) {
+      if (key && candidate?.id !== key) throw new Error('Google 驗證已失效');
+      account = key ? candidate : undefined;
+      candidate = undefined;
+      store(ownerName, account?.id || null);
+      if (!account) {
+        window.google?.accounts?.id?.disableAutoSelect();
+        guestIdentity().then(refresh).then(syncBackupTime).catch(() => {});
+      }
+      update();
+    },
     manageBackup(action) {
       queueMicrotask(() => void manageBackup(action));
     },
@@ -294,15 +310,12 @@
 
   panel.addEventListener('close', () => {
     game.SendMessage(target, 'CloudCaptureInput', '1');
+    clearTimeout(googleTimer);
+    queuedLogin = undefined;
     document.getElementById('unity-canvas').focus();
+    game.SendMessage(target, 'CloudLoginResult', loginResult);
+    loginResult = '';
   });
-  logout.addEventListener('click', () => perform(async () => {
-    account = undefined;
-    window.google?.accounts?.id?.disableAutoSelect();
-    await refresh(await guestIdentity());
-    status.textContent = '已登出。';
-  }));
-
   async function manageBackup(action) {
     while (job) await job;
     const sceneTarget = target;
@@ -321,9 +334,13 @@
           record(identity, saved, snapshot);
           message = '已備份全部存檔到雲端。';
         } else if (action === 'restore') {
+          store(namespace(identity) + '.revision', null);
+          store(namespace(identity) + '.pending', null);
           const saved = await request(identity.token, { download: true });
           const count = await callGame('CloudRestore', saved.snapshot);
-          if (!count) throw new Error('無法還原這份備份。');
+          if (count === -1) throw new Error('雲端存檔格式無效，請確認遊戲版本。');
+          if (count === -2) throw new Error('還原失敗，請檢查瀏覽器儲存空間及權限。');
+          if (!count) throw new Error('遊戲忙碌中，請稍後再試。');
           restored = true;
           record(identity, saved, saved.snapshot);
         }
