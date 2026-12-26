@@ -22,10 +22,49 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
 #cloud-panel button{margin:6px 4px 0 0}
 #cloud-panel button:disabled{opacity:.5;cursor:default}
 #cloud-status{color:#a8dfd8;min-height:1.4em}
+#rotate-phone{position:fixed;inset:0;z-index:1;display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;background:#090f16;color:#eaf3fc;font:16px/1.6 system-ui;touch-action:manipulation}
+#rotate-phone[hidden]{display:none}
+#rotate-phone p{margin:12px 0 20px;color:#a8dfd8}
+#rotate-phone button{background:#52e0ce;color:#090f16;border:0;border-radius:8px;padding:12px 22px;font:bold 16px system-ui}
 </style>
 </head>
 <body>
 <canvas id="unity-canvas" tabindex="0" aria-label="Bitcoin Miner"></canvas>
+<section id="rotate-phone" hidden aria-labelledby="rotate-title">
+  <strong id="rotate-title">請將手機轉為<span>橫向</span></strong>
+  <p>若畫面沒有旋轉，請解除手機的直向鎖定。</p>
+  <button type="button" hidden>橫向全螢幕</button>
+</section>
+<script>
+{
+  const panel=document.getElementById("rotate-phone");
+  const button=panel.querySelector("button");
+  const game=document.getElementById("unity-canvas");
+  const portrait=matchMedia("(pointer: coarse) and (orientation: portrait) and (max-width: 767px)");
+  function updateOrientation(){
+    panel.hidden=!portrait.matches;
+    game.inert=portrait.matches;
+  }
+  portrait.addEventListener("change",updateOrientation);
+  updateOrientation();
+
+  if(document.fullscreenEnabled && document.documentElement.requestFullscreen && screen.orientation?.lock){
+    button.hidden=false;
+    button.addEventListener("click",async()=>{
+      button.disabled=true;
+      try{
+        if(!document.fullscreenElement) await document.documentElement.requestFullscreen();
+        await screen.orientation.lock("landscape");
+      }catch{
+        button.hidden=true;
+        panel.querySelector("p").textContent="瀏覽器無法鎖定橫向，請開啟自動旋轉並將手機橫放。";
+      }finally{
+        button.disabled=false;
+      }
+    });
+  }
+}
+</script>
 <div id="loading"><strong>BITCOIN <span>MINER</span></strong><progress max="1" value="0"></progress><div role="status">正在載入礦場…</div></div>
 <dialog id="cloud-panel" aria-labelledby="cloud-title">
   <h2 id="cloud-title">驗證 Google 帳號</h2>
