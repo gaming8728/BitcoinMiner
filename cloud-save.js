@@ -2,10 +2,10 @@
   const endpoint = 'https://bitcoinminer-tau.vercel.app/api/cloud-save';
   const storageName = 'bitcoinminer.cloudKey';
   const revisionStorage = 'bitcoinminer.guestCloudRevisions';
+  const exitStorage = 'bitcoinminer.guestExitUploads';
   const accountSlotsStorage = 'bitcoinminer.accountCloudSlots';
   const keyPattern = /^[a-f0-9]{64}$/;
   const element = name => document.getElementById('cloud-' + name);
-  const open = element('open');
   const panel = element('panel');
   const select = element('slots');
   const upload = element('upload');
@@ -15,6 +15,7 @@
   const logout = element('logout');
   let instance, target, pending, key = '', credential = '', slots = [];
   let busy = false, connected = false, backgroundTimer;
+  let capturingExit = false, exitUpload;
   const lastBackup = new Map();
   const accountRevisions = new Map();
 
@@ -34,6 +35,7 @@
         byte => byte.toString(16).padStart(2, '0')).join('');
       localStorage.setItem(storageName, created);
       localStorage.removeItem(revisionStorage);
+      localStorage.removeItem(exitStorage);
       return created;
     }
 
@@ -42,7 +44,6 @@
   }
 
   function update() {
-    open.hidden = !instance || !target;
     googleButton.hidden = Boolean(credential);
     googleButton.inert = logout.disabled = busy;
     element('account').hidden = !credential;
@@ -70,7 +71,7 @@
     throw Object.assign(new Error(message), { cloudMessage: message });
   }
 
-  async function request(token, slot, body) {
+  async function request(token, slot, body, closing = false) {
     const url = new URL(endpoint);
     if (slot) url.searchParams.set('slot', slot);
     const headers = { Authorization: 'Bearer ' + token };
@@ -79,7 +80,8 @@
       method: body ? 'PUT' : 'GET',
       headers,
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(15000),
+      keepalive: closing,
+      signal: closing ? undefined : AbortSignal.timeout(15000),
     });
     if (response.status === 401 && token === credential) {
       resetAccount();
@@ -135,7 +137,7 @@
     slots = result.slots;
     showSlots();
     element('email').textContent = result.email;
-    status.textContent = '已登入。首次備份後，系統會自動更新該存檔。';
+    status.textContent = '已登入。新存檔會自動備份。已有雲端進度時，可先還原或確認更新。';
   }
 
   function callGame(method, argument) {
@@ -168,6 +170,9 @@
     lastBackup.set(saved.slot, comparable(snapshot));
     if (signedIn) {
       accountRevisions.set(saved.slot, saved.revision);
+      const owned = new Set(loadLocal(accountSlotsStorage, []));
+      owned.add(saved.slot);
+      persistLocal(accountSlotsStorage, [...owned]);
     } else {
       const revisions = loadLocal(revisionStorage, {});
       revisions[saved.slot] = saved.revision;
@@ -179,7 +184,6 @@
     if (document.hidden || panel.open || !instance || !target) return;
     await perform(async () => {
       const signedIn = Boolean(credential);
-      if (signedIn && !accountRevisions.size) return;
       if (!signedIn) {
         const current = await guestKey();
         if (key && key !== current) lastBackup.clear();
@@ -187,25 +191,90 @@
       }
       const { slot, snapshot } = await callGame('CloudBackup');
       if (!slot || lastBackup.get(slot) === comparable(snapshot)) return;
-      if (!signedIn && loadLocal(accountSlotsStorage, []).includes(slot)) return;
-      const revision = signedIn ? accountRevisions.get(slot) : loadLocal(revisionStorage, {})[slot];
-      if (signedIn && !revision) return;
+      let revision = signedIn ? accountRevisions.get(slot) : loadLocal(revisionStorage, {})[slot];
+      if ((!signedIn || !revision) && loadLocal(accountSlotsStorage, []).includes(slot)) return;
       const token = credential || key;
       const { slots: remote } = await request(token);
       const existing = remote.find(row => row.slot === slot);
+      if (!signedIn && existing && existing.revision !== revision) {
+        const sent = loadLocal(exitStorage, {})[slot];
+        if (sent && existing.revision === sent.revision + 1) {
+          const committed = await request(token, slot);
+          if (committed.revision === existing.revision && committed.snapshot === sent.snapshot) {
+            recordBackup(committed, sent.snapshot, false);
+            revision = committed.revision;
+            clearExitUpload(slot, sent.snapshot);
+            if (comparable(snapshot) === comparable(sent.snapshot)) return;
+          }
+        }
+      }
       if (existing && existing.revision !== revision) return;
-      if (signedIn && !existing) return;
       const saved = await request(token, slot, { snapshot, revision: existing?.revision || 0 });
       recordBackup(saved, snapshot, signedIn);
+      if (!signedIn && saved.revision > (loadLocal(exitStorage, {})[slot]?.revision ?? -1)) {
+        const uploads = loadLocal(exitStorage, {});
+        delete uploads[slot];
+        persistLocal(exitStorage, uploads);
+      }
     }, true);
   }
 
   function startBackground() {
     if (!instance || !target || backgroundTimer) return;
     if (!['https://bitcoinminer-tau.vercel.app', 'https://gaming8728.github.io'].includes(location.origin)) return;
+    guestKey().then(value => { key ||= value; }).catch(() => {});
     backgroundTimer = setInterval(backgroundBackup, 60000);
-    setTimeout(backgroundBackup, 15000);
+    setTimeout(backgroundBackup, Object.keys(loadLocal(exitStorage, {})).length ? 2000 : 15000);
   }
+
+  function clearExitUpload(slot, snapshot) {
+    const uploads = loadLocal(exitStorage, {});
+    if (uploads[slot]?.snapshot !== snapshot) return;
+    delete uploads[slot];
+    persistLocal(exitStorage, uploads);
+  }
+
+  async function uploadOnExit(slot, snapshot) {
+    const signedIn = Boolean(credential);
+    const token = credential || key;
+    if (!slot || !token || exitUpload || lastBackup.get(slot) === comparable(snapshot)) return;
+    const revision = signedIn ? accountRevisions.get(slot) : loadLocal(revisionStorage, {})[slot];
+    if ((!signedIn || !revision) && loadLocal(accountSlotsStorage, []).includes(slot)) return;
+    if (signedIn && !revision && (!connected || slots.some(row => row.slot === slot))) return;
+    const body = { snapshot, revision: revision || 0 };
+    if (new TextEncoder().encode(JSON.stringify(body)).length > 60 * 1024) return;
+    if (!signedIn) {
+      const uploads = loadLocal(exitStorage, {});
+      const prior = uploads[slot];
+      if (prior?.revision === body.revision) return;
+      uploads[slot] = body;
+      persistLocal(exitStorage, uploads);
+    }
+    exitUpload = request(token, slot, body, true);
+    try {
+      const saved = await exitUpload;
+      if (token === (credential || key)) {
+        recordBackup(saved, snapshot, signedIn);
+        if (!signedIn) clearExitUpload(slot, snapshot);
+      }
+    } catch {
+      // The local save and periodic backup are still available.
+    } finally {
+      exitUpload = undefined;
+    }
+  }
+
+  function flushBeforeExit() {
+    if (!backgroundTimer || !target || exitUpload) return;
+    capturingExit = true;
+    try { instance.SendMessage(target, 'CloudBackup'); }
+    finally { capturingExit = false; }
+  }
+
+  window.addEventListener('pagehide', flushBeforeExit);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushBeforeExit();
+  });
 
   window.minerCloud = {
     bind(game) { instance = game; update(); startBackground(); },
@@ -221,8 +290,20 @@
       update();
       startBackground();
     },
-    snapshot(slot, snapshot) { pending?.({ slot, snapshot }); },
+    snapshot(slot, snapshot) {
+      if (capturingExit) void uploadOnExit(slot, snapshot);
+      else pending?.({ slot, snapshot });
+    },
     restored(slot) { pending?.(slot); },
+    openAccount() {
+      if (!instance || !target || panel.open) return;
+      panel.showModal();
+      queueMicrotask(() => {
+        if (panel.open) instance.SendMessage(target, 'CloudCaptureInput', '0');
+      });
+      if (!busy) void perform(loadSaves);
+      loadGoogleButton();
+    },
   };
 
   logout.addEventListener('click', () => perform(async () => {
@@ -230,15 +311,16 @@
     await loadSaves();
   }));
 
-  open.addEventListener('click', () => {
-    panel.showModal();
-    instance.SendMessage(target, 'CloudCaptureInput', '0');
-    if (!busy) perform(loadSaves);
-  });
-  open.addEventListener('click', () => {
+  let loadingGoogle = false;
+  function loadGoogleButton() {
+    if (loadingGoogle) return;
+    loadingGoogle = true;
     const script = document.createElement('script');
     script.src = 'https://accounts.google.com/gsi/client';
-    script.onerror = () => { googleButton.textContent = '暫時無法載入 Google 登入。'; };
+    script.onerror = () => {
+      loadingGoogle = false;
+      googleButton.textContent = '暫時無法載入 Google 登入。';
+    };
     script.onload = () => {
       const id = window.google.accounts.id;
       id.initialize({
@@ -253,7 +335,7 @@
       id.renderButton(googleButton, { theme: 'outline', size: 'large', shape: 'pill', locale: 'zh_TW' });
     };
     document.head.append(script);
-  }, { once: true });
+  }
 
   panel.addEventListener('close', () => {
     instance.SendMessage(target, 'CloudCaptureInput', '1');

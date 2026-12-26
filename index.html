@@ -12,14 +12,13 @@ canvas{outline:none;touch-action:none}
 strong{font-size:24px;letter-spacing:3px}
 span{color:#ff9e32}
 progress{width:100%;accent-color:#52e0ce;margin:20px 0}
-#cloud-open{position:fixed;top:max(8px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2}
 #cloud-panel{width:min(380px,calc(100vw - 48px));box-sizing:border-box;background:#14212d;color:#eaf3fc;border:1px solid #698197;border-radius:12px;padding:20px;font:15px system-ui}
 #cloud-panel::backdrop{background:#040a10aa}
 #cloud-panel h2{margin:0 0 12px}
 #cloud-panel p{margin:10px 0}
 #cloud-panel label{display:block;margin:10px 0 4px}
 #cloud-panel select{box-sizing:border-box;width:100%;padding:8px;font:inherit}
-#cloud-open,#cloud-panel button{background:#244258;color:#fff;border:1px solid #698197;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
+#cloud-panel button{background:#244258;color:#fff;border:1px solid #698197;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
 #cloud-panel button{margin:6px 4px 0 0}
 #cloud-panel button:disabled{opacity:.5;cursor:default}
 #cloud-status{color:#a8dfd8;min-height:1.4em}
@@ -29,7 +28,6 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
 <body>
 <canvas id="unity-canvas" tabindex="0" aria-label="Bitcoin Miner"></canvas>
 <div id="loading"><strong>BITCOIN <span>MINER</span></strong><progress max="1" value="0"></progress><div role="status">正在載入礦場…</div></div>
-<button id="cloud-open" type="button" hidden>登入 / 雲端存檔</button>
 <dialog id="cloud-panel" aria-labelledby="cloud-title">
   <h2 id="cloud-title">雲端存檔</h2>
   <div id="cloud-google">載入 Google 登入中…</div>
@@ -45,7 +43,7 @@ progress{width:100%;accent-color:#52e0ce;margin:20px 0}
   <p id="cloud-status" role="status"></p>
   <form method="dialog"><button type="submit">關閉</button></form>
 </dialog>
-<script src="cloud-save.js?v=1cf42802e34715fd"></script>
+<script src="cloud-save.js?v=70488fb8503013f3"></script>
 <script src="Build/WebGL.loader.js?v=68bbcc00cdf5569c"></script>
 <script>
 const canvas=document.querySelector("canvas"), loading=document.querySelector("#loading");
@@ -57,9 +55,9 @@ function failed(error){
 if(typeof createUnityInstance!=="function") failed("Loader unavailable");
 else createUnityInstance(canvas,{
   autoSyncPersistentDataPath:true,
-  dataUrl:"Build/WebGL.data.unityweb?v=4d832912935d5963",
-  frameworkUrl:"Build/WebGL.framework.js.unityweb?v=a5d0ed33338d9ad4",
-  codeUrl:"Build/WebGL.wasm.unityweb?v=f5e0c0cc5c66c0aa",
+  dataUrl:"Build/WebGL.data.unityweb?v=079b101f88db0b32",
+  frameworkUrl:"Build/WebGL.framework.js.unityweb?v=0cc1dc9616689bec",
+  codeUrl:"Build/WebGL.wasm.unityweb?v=2be3479feac7dfa1",
   streamingAssetsUrl:"StreamingAssets",
   companyName:"TLOD",
   productName:"BitcoinMiner",
