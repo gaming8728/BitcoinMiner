@@ -36,7 +36,22 @@ function openDatabase() {
       )
     `)).then(() => client.execute(
       'CREATE INDEX IF NOT EXISTS game_session_expiry ON game_sessions(expires)'
-    )).then(() => client).catch(error => {
+    )).then(async () => {
+      // Upgrade older databases once. Keep the most recent login per account.
+      const index = await client.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='one_game_session'");
+      if (!index.rows.length) {
+        await client.batch([
+          `DELETE FROM game_sessions WHERE rowid IN (
+            SELECT rowid FROM (
+              SELECT rowid, ROW_NUMBER() OVER (PARTITION BY player ORDER BY expires DESC, rowid DESC) AS position
+              FROM game_sessions
+            ) WHERE position > 1
+          )`,
+          'CREATE UNIQUE INDEX IF NOT EXISTS one_game_session ON game_sessions(player)',
+        ], 'write');
+      }
+      return client;
+    }).catch(error => {
       database = undefined;
       client.close();
       throw error;
@@ -93,15 +108,32 @@ export default async function handler(req, res) {
   const digest = value => createHash('sha256').update(value).digest('hex');
   const now = Math.floor(Date.now()/1000);
   const post = req.method === 'POST';
-  if (post && !['login','logout'].includes(req.query.session))
+  if (post && !['login','resume','logout'].includes(req.query.session))
     return respond(res, 400, { error: 'session' });
   if (/^bm1_[A-Za-z0-9_-]{43}$/.test(token)) {
     try {
       const db = await openDatabase();
+      if (post && req.query.session === 'resume') {
+        // Rotate on cold launch, never on a heartbeat or a save-slot scene reload.
+        session = 'bm1_' + randomBytes(32).toString('base64url');
+        const resumed = await db.execute({
+          sql: 'UPDATE game_sessions SET digest=? WHERE digest=? AND expires>? RETURNING expires',
+          args: [digest(session), digest(token), now],
+        });
+        if (!resumed.rows.length) return respond(res,401,{error:'session_ended'});
+        return respond(res,200,{session,expiresAt:resumed.rows[0].expires});
+      }
       if (post) {
         if (req.query.session !== 'logout') return respond(res, 400, { error: 'session' });
         await db.execute({ sql: 'DELETE FROM game_sessions WHERE digest=?', args: [digest(token)] });
         return respond(res, 200, { signedOut: true });
+      }
+      if (req.query.session === 'check' && req.method === 'GET') {
+        const check = await db.execute({
+          sql: 'SELECT 1 FROM game_sessions WHERE digest=? AND expires>?',
+          args: [digest(token),now],
+        });
+        return check.rows.length ? respond(res,200,{active:true}) : respond(res,401,{error:'session_ended'});
       }
       const {rows} = await db.execute({
         sql: 'SELECT player, desktop_key, email, expires FROM game_sessions WHERE digest=? AND expires>?',
@@ -113,7 +145,7 @@ export default async function handler(req, res) {
       return respond(res, 503, { error: 'session_unavailable' });
     }
   } else {
-    if (post && req.query.session !== 'login') return respond(res, 401, { error: 'credential' });
+    if (!post || req.query.session !== 'login') return respond(res, 401, { error: 'credential' });
     if (!token || token.split('.').length !== 3) return respond(res, 401, { error: 'credential' });
     try {
       const { payload } = await jwtVerify(token, googleKeys, {
@@ -159,15 +191,18 @@ export default async function handler(req, res) {
       const db = await openDatabase();
       const result = await db.execute(revision === 0 ? {
         sql: `INSERT INTO cloud_saves (player, slot, snapshot, revision)
-              VALUES (?, ?, ?, 1) ON CONFLICT (player, slot) DO NOTHING
+              SELECT ?, ?, ?, 1 WHERE EXISTS (
+                SELECT 1 FROM game_sessions WHERE player=? AND digest=? AND expires>unixepoch()
+              ) ON CONFLICT (player, slot) DO NOTHING
               RETURNING slot, revision, updated_at`,
-        args: [player, slot, snapshot],
+        args: [player, slot, snapshot, player, digest(token)],
       } : {
         sql: `UPDATE cloud_saves SET snapshot = ?, revision = revision + 1,
               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
               WHERE player = ? AND slot = ? AND revision = ?
+                AND EXISTS (SELECT 1 FROM game_sessions WHERE player=? AND digest=? AND expires>unixepoch())
               RETURNING slot, revision, updated_at`,
-        args: [snapshot, player, slot, revision],
+        args: [snapshot, player, slot, revision, player, digest(token)],
       });
       if (!result.rows.length) return respond(res, 409, { error: 'conflict' });
       return respond(res, 200, result.rows[0]);
@@ -179,7 +214,9 @@ export default async function handler(req, res) {
       session = 'bm1_' + randomBytes(32).toString('base64url');
       expiresAt = now + 30 * 86400;
       await db.execute({
-        sql: 'INSERT INTO game_sessions (digest,player,desktop_key,email,expires) VALUES (?,?,?,?,?)',
+        sql: `INSERT INTO game_sessions (digest,player,desktop_key,email,expires) VALUES (?,?,?,?,?)
+              ON CONFLICT(player) DO UPDATE SET digest=excluded.digest, desktop_key=excluded.desktop_key,
+              email=excluded.email, expires=excluded.expires`,
         args: [digest(session),player,desktopKey,email,expiresAt],
       });
       return respond(res,200,{session,expiresAt});

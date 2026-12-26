@@ -68,7 +68,8 @@
           keepalive: new TextEncoder().encode(body).length <= 60 * 1024,
           signal: AbortSignal.timeout(10000),
         });
-        if (response.ok) receipt = String((await response.json()).revision);
+        if (response.status === 401) receipt = 'revoked';
+        else if (response.ok) receipt = String((await response.json()).revision);
       } catch { /* Retry with the last acknowledged revision on the next game tick. */ }
       send('ExitReceipt', receipt);
     },
