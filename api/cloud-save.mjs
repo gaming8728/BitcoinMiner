@@ -1,0 +1,124 @@
+import { createHash } from 'node:crypto';
+import { createClient } from '@libsql/client/web';
+
+const origins = new Set([
+  'https://gaming8728.github.io',
+  'https://bitcoinminer-tau.vercel.app',
+]);
+const maxSaveBytes = 1024 * 1024;
+let database;
+
+function openDatabase() {
+  if (!database) {
+    const client = createClient({
+      url: process.env.TURSO_DATABASE_URL,
+      authToken: process.env.TURSO_AUTH_TOKEN,
+    });
+    database = client.execute(`
+      CREATE TABLE IF NOT EXISTS cloud_saves (
+        player TEXT NOT NULL,
+        slot INTEGER NOT NULL,
+        snapshot TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        PRIMARY KEY (player, slot)
+      )
+    `).then(() => client).catch(error => {
+      database = undefined;
+      client.close();
+      throw error;
+    });
+  }
+  return database;
+}
+
+function respond(res, status, body) {
+  return res.status(status).json(body);
+}
+
+function validSnapshot(snapshot) {
+  try {
+    const data = JSON.parse(snapshot);
+    return data && Number.isInteger(data.money) && data.money >= 0 &&
+      Number.isFinite(data.bitcoin) && data.bitcoin >= 0 &&
+      data.items && data.miners && data.farm;
+  } catch {
+    return false;
+  }
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Origin');
+  const origin = req.headers.origin;
+  if (origin) {
+    if (!origins.has(origin)) return respond(res, 403, { error: 'origin' });
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+  }
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method !== 'GET' && req.method !== 'PUT') {
+    res.setHeader('Allow', 'GET, PUT, OPTIONS');
+    return respond(res, 405, { error: 'method' });
+  }
+  const key = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')?.[1];
+  if (!key) return respond(res, 401, { error: 'key' });
+  const player = createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex');
+  const rawSlot = req.query.slot;
+  const slot = typeof rawSlot === 'string' && /^[1-9][0-9]{0,9}$/.test(rawSlot)
+    ? Number(rawSlot) : 0;
+  if (slot > 2147483647 || (slot === 0 && (rawSlot !== undefined || req.method === 'PUT'))) {
+    return respond(res, 400, { error: 'slot' });
+  }
+
+  try {
+    if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
+      return respond(res, 503, { error: 'database_unavailable' });
+    }
+    if (req.method === 'PUT') {
+      const { snapshot, revision } = req.body || {};
+      if (typeof snapshot !== 'string' || !Number.isSafeInteger(revision) ||
+          revision < 0 || revision >= Number.MAX_SAFE_INTEGER) {
+        return respond(res, 400, { error: 'save' });
+      }
+      if (Buffer.byteLength(snapshot, 'utf8') > maxSaveBytes) {
+        return respond(res, 413, { error: 'size' });
+      }
+      if (!validSnapshot(snapshot)) return respond(res, 400, { error: 'save' });
+      const db = await openDatabase();
+      const result = await db.execute(revision === 0 ? {
+        sql: `INSERT INTO cloud_saves (player, slot, snapshot, revision)
+              VALUES (?, ?, ?, 1) ON CONFLICT (player, slot) DO NOTHING
+              RETURNING slot, revision, updated_at`,
+        args: [player, slot, snapshot],
+      } : {
+        sql: `UPDATE cloud_saves SET snapshot = ?, revision = revision + 1,
+              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+              WHERE player = ? AND slot = ? AND revision = ?
+              RETURNING slot, revision, updated_at`,
+        args: [snapshot, player, slot, revision],
+      });
+      if (!result.rows.length) return respond(res, 409, { error: 'conflict' });
+      return respond(res, 200, result.rows[0]);
+    }
+
+    const db = await openDatabase();
+    if (slot === 0) {
+      const result = await db.execute({
+        sql: 'SELECT slot, revision, updated_at FROM cloud_saves WHERE player = ? ORDER BY slot',
+        args: [player],
+      });
+      return respond(res, 200, { slots: result.rows });
+    }
+    const result = await db.execute({
+      sql: 'SELECT slot, revision, updated_at, snapshot FROM cloud_saves WHERE player = ? AND slot = ?',
+      args: [player, slot],
+    });
+    if (!result.rows.length) return respond(res, 404, { error: 'missing' });
+    return respond(res, 200, result.rows[0]);
+  } catch (error) {
+    console.error('Cloud save database request failed', error?.code || error?.name);
+    return respond(res, 503, { error: 'database_unavailable' });
+  }
+}

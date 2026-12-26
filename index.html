@@ -12,11 +12,39 @@ canvas{outline:none;touch-action:none}
 strong{font-size:24px;letter-spacing:3px}
 span{color:#ff9e32}
 progress{width:100%;accent-color:#52e0ce;margin:20px 0}
+#cloud-open{position:fixed;top:max(8px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2}
+#cloud-panel{width:min(380px,calc(100vw - 48px));box-sizing:border-box;background:#14212d;color:#eaf3fc;border:1px solid #698197;border-radius:12px;padding:20px;font:15px system-ui}
+#cloud-panel::backdrop{background:#040a10aa}
+#cloud-panel h2{margin:0 0 12px}
+#cloud-panel p{margin:10px 0}
+#cloud-panel label{display:block;margin:10px 0 4px}
+#cloud-panel input,#cloud-panel select{box-sizing:border-box;width:100%;padding:8px;font:inherit}
+#cloud-open,#cloud-panel button{background:#244258;color:#fff;border:1px solid #698197;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
+#cloud-panel button{margin:6px 4px 0 0}
+#cloud-panel button:disabled{opacity:.5;cursor:default}
+#cloud-status{color:#a8dfd8;min-height:1.4em}
 </style>
 </head>
 <body>
 <canvas id="unity-canvas" tabindex="0" aria-label="Bitcoin Miner"></canvas>
 <div id="loading"><strong>BITCOIN <span>MINER</span></strong><progress max="1" value="0"></progress><div role="status">正在載入礦場…</div></div>
+<button id="cloud-open" type="button" hidden>雲端存檔</button>
+<dialog id="cloud-panel" aria-labelledby="cloud-title">
+  <h2 id="cloud-title">雲端存檔</h2>
+  <p>保留同步金鑰，即可在其他瀏覽器讀取你的存檔。</p>
+  <label for="cloud-key">同步金鑰</label>
+  <input id="cloud-key" type="password" autocomplete="off" spellcheck="false" maxlength="64">
+  <button id="cloud-generate" type="button">建立金鑰</button>
+  <button id="cloud-copy" type="button">複製金鑰</button>
+  <button id="cloud-connect" type="button">使用金鑰</button>
+  <label for="cloud-slots">雲端存檔槽</label>
+  <select id="cloud-slots"></select>
+  <button id="cloud-upload" type="button">備份目前存檔</button>
+  <button id="cloud-restore" type="button">還原到新存檔槽</button>
+  <p id="cloud-status" role="status"></p>
+  <form method="dialog"><button type="submit">關閉</button></form>
+</dialog>
+<script src="cloud-save.js"></script>
 <script src="Build/WebGL.loader.js"></script>
 <script>
 const canvas=document.querySelector("canvas"), loading=document.querySelector("#loading");
@@ -36,8 +64,9 @@ else createUnityInstance(canvas,{
   productName:"BitcoinMiner",
   productVersion:"0.1.4",
   devicePixelRatio:Math.min(window.devicePixelRatio||1,2)
-},value=>loading.querySelector("progress").value=value).then(()=>{
+},value=>loading.querySelector("progress").value=value).then(instance=>{
   loading.hidden=true;
+  window.minerCloud?.bind(instance);
   canvas.focus();
 }).catch(failed);
 </script>

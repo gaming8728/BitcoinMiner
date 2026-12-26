@@ -1,0 +1,7 @@
+{
+  "name": "bitcoinminer-web",
+  "private": true,
+  "dependencies": {
+    "@libsql/client": "0.17.2"
+  }
+}
