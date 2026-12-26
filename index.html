@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bitcoin Miner</title>
+<style>
+html,body,canvas{width:100%;height:100%;margin:0;display:block;overflow:hidden;background:#090f16}
+canvas{outline:none;touch-action:none}
+#loading{position:fixed;inset:0;display:grid;place-content:center;text-align:center;color:#eaf3fc;background:#090f16;font:16px system-ui}
+#loading[hidden]{display:none}
+strong{font-size:24px;letter-spacing:3px}
+span{color:#ff9e32}
+progress{width:100%;accent-color:#52e0ce;margin:20px 0}
+</style>
+</head>
+<body>
+<canvas id="unity-canvas" tabindex="0" aria-label="Bitcoin Miner"></canvas>
+<div id="loading"><strong>BITCOIN <span>MINER</span></strong><progress max="1" value="0"></progress><div role="status">正在載入礦場…</div></div>
+<script src="Build/WebGL.loader.js"></script>
+<script>
+const canvas=document.querySelector("canvas"), loading=document.querySelector("#loading");
+function failed(error){
+  console.error(error);
+  loading.querySelector("progress").hidden=true;
+  loading.querySelector("[role=status]").textContent="無法載入遊戲，請檢查網路連線及瀏覽器 WebGL 設定。";
+}
+if(typeof createUnityInstance!=="function") failed("Loader unavailable");
+else createUnityInstance(canvas,{
+  autoSyncPersistentDataPath:true,
+  dataUrl:"Build/WebGL.data.unityweb",
+  frameworkUrl:"Build/WebGL.framework.js.unityweb",
+  codeUrl:"Build/WebGL.wasm.unityweb",
+  streamingAssetsUrl:"StreamingAssets",
+  companyName:"TLOD",
+  productName:"BitcoinMiner",
+  productVersion:"0.1.4",
+  devicePixelRatio:Math.min(window.devicePixelRatio||1,2)
+},value=>loading.querySelector("progress").value=value).then(()=>{
+  loading.hidden=true;
+  canvas.focus();
+}).catch(failed);
+</script>
+</body>
+</html>
