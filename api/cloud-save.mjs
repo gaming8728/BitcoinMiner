@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createClient } from '@libsql/client/web';
 
 import { createRemoteJWKSet, jwtVerify } from 'jose';
@@ -29,7 +29,14 @@ function openDatabase() {
         updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
         PRIMARY KEY (player, slot)
       )
-    `).then(() => client).catch(error => {
+    `).then(() => client.execute(`
+      CREATE TABLE IF NOT EXISTS game_sessions (
+        digest TEXT PRIMARY KEY, player TEXT NOT NULL, desktop_key TEXT NOT NULL,
+        email TEXT NOT NULL, expires INTEGER NOT NULL
+      )
+    `)).then(() => client.execute(
+      'CREATE INDEX IF NOT EXISTS game_session_expiry ON game_sessions(expires)'
+    )).then(() => client).catch(error => {
       database = undefined;
       client.close();
       throw error;
@@ -74,16 +81,39 @@ export default async function handler(req, res) {
     if (!origins.has(origin)) return respond(res, 403, { error: 'origin' });
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
   }
   if (req.method === 'OPTIONS') return res.status(204).end();
-  if (req.method !== 'GET' && req.method !== 'PUT') {
-    res.setHeader('Allow', 'GET, PUT, OPTIONS');
+  if (req.method !== 'GET' && req.method !== 'PUT' && req.method !== 'POST') {
+    res.setHeader('Allow', 'GET, PUT, POST, OPTIONS');
     return respond(res, 405, { error: 'method' });
   }
-  let player, email, expiresAt;
-  {
-    const token = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(req.headers.authorization || '')?.[1];
+  let player, email, expiresAt, desktopKey, session;
+  const token = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(req.headers.authorization || '')?.[1];
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const now = Math.floor(Date.now()/1000);
+  const post = req.method === 'POST';
+  if (post && !['login','logout'].includes(req.query.session))
+    return respond(res, 400, { error: 'session' });
+  if (/^bm1_[A-Za-z0-9_-]{43}$/.test(token)) {
+    try {
+      const db = await openDatabase();
+      if (post) {
+        if (req.query.session !== 'logout') return respond(res, 400, { error: 'session' });
+        await db.execute({ sql: 'DELETE FROM game_sessions WHERE digest=?', args: [digest(token)] });
+        return respond(res, 200, { signedOut: true });
+      }
+      const {rows} = await db.execute({
+        sql: 'SELECT player, desktop_key, email, expires FROM game_sessions WHERE digest=? AND expires>?',
+        args: [digest(token), now],
+      });
+      if (!rows.length) return respond(res, 401, { error: 'expired' });
+      ({ player, email, desktop_key: desktopKey, expires: expiresAt } = rows[0]);
+    } catch {
+      return respond(res, 503, { error: 'session_unavailable' });
+    }
+  } else {
+    if (post && req.query.session !== 'login') return respond(res, 401, { error: 'credential' });
     if (!token || token.split('.').length !== 3) return respond(res, 401, { error: 'credential' });
     try {
       const { payload } = await jwtVerify(token, googleKeys, {
@@ -94,6 +124,7 @@ export default async function handler(req, res) {
       if (!payload.sub || !payload.email || payload.email_verified !== true)
         return respond(res, 401, { error: 'account' });
       player = 'google:' + createHash('sha256').update(payload.sub).digest('hex');
+      desktopKey = createHash('sha256').update('google:' + payload.sub).digest('base64url');
       email = payload.email;
       expiresAt = payload.exp;
     } catch (error) {
@@ -143,6 +174,16 @@ export default async function handler(req, res) {
     }
 
     const db = await openDatabase();
+    if (post) {
+      await db.execute({ sql: 'DELETE FROM game_sessions WHERE expires<=?', args: [now] });
+      session = 'bm1_' + randomBytes(32).toString('base64url');
+      expiresAt = now + 30 * 86400;
+      await db.execute({
+        sql: 'INSERT INTO game_sessions (digest,player,desktop_key,email,expires) VALUES (?,?,?,?,?)',
+        args: [digest(session),player,desktopKey,email,expiresAt],
+      });
+      return respond(res,200,{session,expiresAt});
+    }
     if (bundle) {
       const download = req.query.snapshot === '1';
       const { rows: current } = await db.execute({
@@ -178,7 +219,7 @@ export default async function handler(req, res) {
       return respond(res, 200, {
         backup,
         email,
-        profile: player, expiresAt,
+        profile: player, desktopKey, expiresAt,
       });
     }
     if (slot === 0) {
