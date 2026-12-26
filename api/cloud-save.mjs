@@ -6,6 +6,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 const googleKeys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 const clientId = '558316321348-k5icb6gqa3b999v9n3gptko2dun0nhft.apps.googleusercontent.com';
 
+const desktopId = '558316321348-4jevpnge41qp0qn6j4odkt957n8m2p2d.apps.googleusercontent.com';
 const origins = new Set([
   'https://gaming8728.github.io',
   'https://bitcoinminer-tau.vercel.app',
@@ -80,16 +81,13 @@ export default async function handler(req, res) {
     res.setHeader('Allow', 'GET, PUT, OPTIONS');
     return respond(res, 405, { error: 'method' });
   }
-  const key = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')?.[1];
-  let player, email;
-  if (key) {
-    player = createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex');
-  } else {
+  let player, email, expiresAt;
+  {
     const token = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(req.headers.authorization || '')?.[1];
-    if (!token) return respond(res, 401, { error: 'credential' });
+    if (!token || token.split('.').length !== 3) return respond(res, 401, { error: 'credential' });
     try {
       const { payload } = await jwtVerify(token, googleKeys, {
-        algorithms: ['RS256'], audience: clientId,
+        algorithms: ['RS256'], audience: [clientId, desktopId],
         issuer: ['accounts.google.com', 'https://accounts.google.com'],
         requiredClaims: ['exp', 'sub', 'email'],
       });
@@ -97,6 +95,7 @@ export default async function handler(req, res) {
         return respond(res, 401, { error: 'account' });
       player = 'google:' + createHash('sha256').update(payload.sub).digest('hex');
       email = payload.email;
+      expiresAt = payload.exp;
     } catch (error) {
       if (error instanceof TypeError || error.code === 'ERR_JWKS_TIMEOUT')
         return respond(res, 503, { error: 'google_unavailable' });
@@ -179,7 +178,7 @@ export default async function handler(req, res) {
       return respond(res, 200, {
         backup,
         email,
-        profile: email ? player : undefined,
+        profile: player, expiresAt,
       });
     }
     if (slot === 0) {

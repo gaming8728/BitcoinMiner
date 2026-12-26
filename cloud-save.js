@@ -1,9 +1,6 @@
 (() => {
   const endpoint = 'https://bitcoinminer-tau.vercel.app/api/cloud-save?bundle=1';
   const supportedOrigins = ['https://bitcoinminer-tau.vercel.app', 'https://gaming8728.github.io'];
-  const keyName = 'bitcoinminer.cloudKey';
-  const ownerName = 'bitcoinminer.bundleOwner';
-  const legacyAccountSlots = 'bitcoinminer.accountCloudSlots';
   const element = name => document.getElementById('cloud-' + name);
   const panel = element('panel');
   const status = element('status');
@@ -11,7 +8,6 @@
   const googleStatus = element('google-status');
   const external = element('external');
   let candidate, loginResult = '', attempt = 0;
-  const guest = { id: '', token: '', loaded: false, backup: null };
   let account, game, target, pending, job, queuedLogin, exitUpload, googleTimer;
   let started = false, capturingExit = false, googleLoaded = false;
 
@@ -23,36 +19,14 @@
     try { localStorage.setItem(name, JSON.stringify(value)); } catch {}
   }
 
-  async function guestIdentity() {
-    if (guest.token) return guest;
-    function readOrCreate() {
-      let token = localStorage.getItem(keyName);
-      if (!/^[a-f0-9]{64}$/.test(token || '')) {
-        token = Array.from(crypto.getRandomValues(new Uint8Array(32)),
-          byte => byte.toString(16).padStart(2, '0')).join('');
-        localStorage.setItem(keyName, token);
-      }
-      return token;
-    }
-    guest.token = navigator.locks
-      ? await navigator.locks.request(keyName, readOrCreate) : readOrCreate();
-    guest.id = 'guest:' + guest.token;
-    return guest;
-  }
+  function namespace(identity) { return 'bitcoinminer.bundle.' + identity.id; }
 
-  function namespace(identity) {
-    // A guest key can change if the player clears site storage. Its previous receipts clear with it.
-    return 'bitcoinminer.bundle.' + (identity === guest ? 'guest' : identity.id);
+  function signedIn(identity) {
+    return !!identity && identity === account && identity.loaded && identity.expiresAt * 1000 > Date.now();
   }
-
-  function mayUpload(identity) {
-    const owner = load(ownerName);
-    return owner ? owner === identity.id : identity !== guest || !load(legacyAccountSlots)?.length;
-  }
-
   function syncBackupTime() {
-    const identity = account || guest;
-    const time = identity.backup
+    const identity = account;
+    const time = signedIn(identity) && identity.backup
       ? new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
         .format(new Date(identity.backup.updated_at))
       : '';
@@ -102,8 +76,11 @@
       throw new Error('無法連線到雲端存檔，請稍後再試。');
     }
     if (response.status === 401) {
-      if (token === account?.token) account.loaded = false;
-      throw new Error('Google 登入已失效或驗證失敗，請登出後重新登入。');
+      if (token === account?.token) {
+        account.loaded = false;
+        queueMicrotask(() => game.SendMessage(target, 'CloudExpired'));
+      }
+      throw new Error('Google 登入已失效或驗證失敗，請重新登入。');
     }
     if (response.status === 409) throw new Error('雲端備份已更新。請重開存檔頁面再確認。');
     if (response.status === 413) throw new Error('全部存檔超過雲端備份的 1 MB 上限。');
@@ -125,8 +102,8 @@
     const result = await request(token);
     if (!result.email || !result.profile) throw new Error('無法確認 Google 帳號。');
     if (!panel.open || attempt !== current) return;
-    candidate = { id: result.profile, token, email: result.email, backup: result.backup, loaded: true };
-    loginResult = JSON.stringify({ id: candidate.id, email: candidate.email, hasBackup: !!candidate.backup });
+    candidate = { expiresAt: result.expiresAt, id: result.profile, token, email: result.email, backup: result.backup, loaded: true };
+    loginResult = JSON.stringify({ expiresAt: candidate.expiresAt, id: candidate.id, email: candidate.email, hasBackup: !!candidate.backup });
     panel.close();
   }
 
@@ -158,18 +135,19 @@
   }
 
   function record(identity, receipt, snapshot) {
+    identity.paused = false;
     identity.backup = receipt;
     identity.last = comparable(snapshot);
     store(namespace(identity) + '.revision', receipt.revision);
     store(namespace(identity) + '.pending', null);
-    if (identity === account) store(ownerName, identity.id);
+
   }
 
   async function backupInBackground() {
-    if (document.hidden || panel.open || !game || !target) return;
+    if (!signedIn(account) || document.hidden || panel.open || !game || !target) return;
     return perform(async () => {
-      const identity = account || await guestIdentity();
-      if (!mayUpload(identity)) return;
+      const identity = account;
+      if (!signedIn(identity) || identity.paused) return;
       const snapshot = await callGame('CloudBackup');
       if (!snapshot || identity.last === comparable(snapshot)) return;
       await refresh(identity);
@@ -192,14 +170,14 @@
   function start() {
     if (!game || !target || started || !supportedOrigins.includes(location.origin)) return;
     started = true;
-    guestIdentity().then(refresh).then(syncBackupTime).catch(() => {});
+
     setInterval(backupInBackground, 60000);
     setTimeout(backupInBackground, 15000);
   }
 
   async function uploadOnExit(snapshot) {
-    const identity = account || guest;
-    if (!snapshot || !identity.loaded || exitUpload || !mayUpload(identity) ||
+    const identity = account;
+    if (!snapshot || !signedIn(identity) || identity.paused || exitUpload ||
         identity.last === comparable(snapshot)) return;
     const namespaceName = namespace(identity);
     const revision = identity.backup?.revision || 0;
@@ -216,7 +194,7 @@
   }
 
   function flushBeforeExit() {
-    if (!started || exitUpload) return;
+    if (!started || !signedIn(account) || exitUpload) return;
     capturingExit = true;
     try { game.SendMessage(target, 'CloudBackup'); }
     finally { capturingExit = false; }
@@ -266,8 +244,7 @@
 
   window.minerCloud = {
     bind(instance) { game = instance; update(); start(); },
-    ready(gameObject, separateGuest) {
-      if (separateGuest) store(ownerName, null);
+    ready(gameObject) {
       target = gameObject;
       queueMicrotask(syncBackupTime);
       if (panel.open && game) queueMicrotask(() => game.SendMessage(target, 'CloudCaptureInput', '0'));
@@ -296,11 +273,8 @@
       if (key && candidate?.id !== key) throw new Error('Google 驗證已失效');
       account = key ? candidate : undefined;
       candidate = undefined;
-      store(ownerName, account?.id || null);
-      if (!account) {
-        window.google?.accounts?.id?.disableAutoSelect();
-        guestIdentity().then(refresh).then(syncBackupTime).catch(() => {});
-      }
+      if (account) account.paused = !!account.backup;
+      if (!account) window.google?.accounts?.id?.disableAutoSelect?.();
       update();
     },
     manageBackup(action) {
@@ -322,11 +296,11 @@
     await perform(async () => {
       let message = '', restored = false;
       try {
-        const identity = account || await guestIdentity();
+        const identity = account;
+        if (!signedIn(identity)) throw new Error('請先登入 Google。');
         if (action === 'refresh') {
           await refresh(identity);
-        } else if (!mayUpload(identity)) {
-          message = '請登入這份本機進度原本使用的帳號。';
+
         } else if (action === 'upload') {
           const snapshot = await callGame('CloudBackup');
           if (!snapshot) throw new Error('無法讀取所有本機存檔。');
@@ -334,6 +308,7 @@
           record(identity, saved, snapshot);
           message = '已備份全部存檔到雲端。';
         } else if (action === 'restore') {
+          identity.paused = true;
           store(namespace(identity) + '.revision', null);
           store(namespace(identity) + '.pending', null);
           const saved = await request(identity.token, { download: true });
