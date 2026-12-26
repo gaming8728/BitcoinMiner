@@ -50,6 +50,21 @@ function openDatabase() {
           'CREATE UNIQUE INDEX IF NOT EXISTS one_game_session ON game_sessions(player)',
         ], 'write');
       }
+      await client.execute(`CREATE TABLE IF NOT EXISTS game_handoff (
+        player TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, deadline INTEGER NOT NULL DEFAULT 0
+      )`);
+      // Rotation and granting the outgoing game one final upload are one transaction.
+      await client.execute(`CREATE TRIGGER IF NOT EXISTS game_handoff_rotate
+        AFTER UPDATE OF digest ON game_sessions
+        WHEN OLD.digest <> NEW.digest AND OLD.expires > unixepoch()
+        BEGIN
+          UPDATE game_handoff SET deadline=unixepoch()+18
+          WHERE player=OLD.player AND owner=OLD.digest AND deadline=0;
+        END`);
+      await client.execute(`CREATE TRIGGER IF NOT EXISTS game_handoff_end
+        AFTER DELETE ON game_sessions BEGIN
+          DELETE FROM game_handoff WHERE player=OLD.player;
+        END`);
       return client;
     }).catch(error => {
       database = undefined;
@@ -108,6 +123,7 @@ export default async function handler(req, res) {
   const digest = value => createHash('sha256').update(value).digest('hex');
   const now = Math.floor(Date.now()/1000);
   const post = req.method === 'POST';
+  const final = req.method === 'PUT' && req.query.bundle === '1' && req.query.final === '1';
   if (post && !['login','resume','logout'].includes(req.query.session))
     return respond(res, 400, { error: 'session' });
   if (/^bm1_[A-Za-z0-9_-]{43}$/.test(token)) {
@@ -139,8 +155,33 @@ export default async function handler(req, res) {
         sql: 'SELECT player, desktop_key, email, expires FROM game_sessions WHERE digest=? AND expires>?',
         args: [digest(token), now],
       });
-      if (!rows.length) return respond(res, 401, { error: 'expired' });
-      ({ player, email, desktop_key: desktopKey, expires: expiresAt } = rows[0]);
+      if (!rows.length) {
+        if (!final) return respond(res, 401, { error: 'expired' });
+        const grant = await db.execute({
+          sql: 'SELECT player FROM game_handoff WHERE owner=? AND deadline>unixepoch()',
+          args: [digest(token)],
+        });
+        if (!grant.rows.length) return respond(res,401,{error:'handoff_ended'});
+        player = grant.rows[0].player;
+      } else {
+        ({ player, email, desktop_key: desktopKey, expires: expiresAt } = rows[0]);
+        if (req.method === 'GET' && req.query.join === '1') {
+          const claim = await db.execute({
+            sql: `INSERT INTO game_handoff(player,owner,deadline)
+                  SELECT player,digest,0 FROM game_sessions WHERE player=? AND digest=? AND expires>unixepoch()
+                  ON CONFLICT(player) DO UPDATE SET owner=excluded.owner, deadline=0
+                  WHERE game_handoff.deadline<=unixepoch() RETURNING player`,
+            args: [player,digest(token)],
+          });
+          if (!claim.rows.length) return respond(res,202,{waiting:true});
+        } else if (req.method === 'GET') {
+          const pending = await db.execute({
+            sql: 'SELECT 1 FROM game_handoff WHERE player=? AND deadline>unixepoch()',
+            args: [player],
+          });
+          if (pending.rows.length) return respond(res,202,{waiting:true});
+        }
+      }
     } catch {
       return respond(res, 503, { error: 'session_unavailable' });
     }
@@ -189,21 +230,27 @@ export default async function handler(req, res) {
       }
       if (!(bundle ? validBundle(snapshot) : validSnapshot(snapshot))) return respond(res, 400, { error: 'save' });
       const db = await openDatabase();
-      const result = await db.execute(revision === 0 ? {
+      // Check ownership at commit, including requests already in flight at rotation.
+      const guard = `(EXISTS (SELECT 1 FROM game_sessions WHERE player=? AND digest=? AND expires>unixepoch())
+        AND NOT EXISTS (SELECT 1 FROM game_handoff WHERE player=? AND deadline>unixepoch())
+        OR (?=1 AND EXISTS (SELECT 1 FROM game_handoff WHERE player=? AND owner=? AND deadline>unixepoch())))`;
+      const auth = [player,digest(token),player,final?1:0,player,digest(token)];
+      const write = revision === 0 ? {
         sql: `INSERT INTO cloud_saves (player, slot, snapshot, revision)
-              SELECT ?, ?, ?, 1 WHERE EXISTS (
-                SELECT 1 FROM game_sessions WHERE player=? AND digest=? AND expires>unixepoch()
-              ) ON CONFLICT (player, slot) DO NOTHING
+              SELECT ?, ?, ?, 1 WHERE ${guard} ON CONFLICT (player, slot) DO NOTHING
               RETURNING slot, revision, updated_at`,
-        args: [player, slot, snapshot, player, digest(token)],
+        args: [player,slot,snapshot,...auth],
       } : {
         sql: `UPDATE cloud_saves SET snapshot = ?, revision = revision + 1,
               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE player = ? AND slot = ? AND revision = ?
-                AND EXISTS (SELECT 1 FROM game_sessions WHERE player=? AND digest=? AND expires>unixepoch())
+              WHERE player = ? AND slot = ? AND revision = ? AND ${guard}
               RETURNING slot, revision, updated_at`,
-        args: [snapshot, player, slot, revision, player, digest(token)],
-      });
+        args: [snapshot,player,slot,revision,...auth],
+      };
+      const result = final ? (await db.batch([write,{
+        sql: 'DELETE FROM game_handoff WHERE player=? AND owner=?',
+        args: [player,digest(token)],
+      }], 'write'))[0] : await db.execute(write);
       if (!result.rows.length) return respond(res, 409, { error: 'conflict' });
       return respond(res, 200, result.rows[0]);
     }

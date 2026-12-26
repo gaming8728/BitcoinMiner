@@ -63,7 +63,7 @@
     async upload(token, body) {
       let receipt = '';
       try {
-        const response = await fetch(endpoint, {
+        const response = await fetch(endpoint + (exiting ? '&final=1' : ''), {
           method: 'PUT', body, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           keepalive: new TextEncoder().encode(body).length <= 60 * 1024,
           signal: AbortSignal.timeout(10000),
@@ -81,9 +81,13 @@
     send('CloudLoginResult', result);
     result = '';
   });
-  function flush() { if (game && target) game.SendMessage(target,'CloudBackup'); }
+  let exiting = false;
+  function flush(event) {
+    exiting = event?.type === 'pagehide';
+    try { if (game && target) game.SendMessage(target,'CloudBackup'); }
+    finally { exiting = false; }
+  }
   window.addEventListener('pagehide', flush);
-  // Mobile browsers may suspend the tab before pagehide can run.
-  if (navigator.maxTouchPoints > 0)
-    document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  // A browser may suspend WebGL before the other device requests a final save.
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
 })();
