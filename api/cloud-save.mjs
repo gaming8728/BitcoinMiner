@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { createHash, randomBytes } from 'node:crypto';
 import { createClient } from '@libsql/client/web';
 
@@ -90,20 +91,23 @@ function validSnapshot(snapshot) {
   }
 }
 
-function validBundle(snapshot) {
+function validBundle(snapshot, company) {
   try {
+    if(company && snapshot.startsWith('gz:'))
+      snapshot=gunzipSync(Buffer.from(snapshot.slice(3),'base64'),{maxOutputLength:64*1024*1024}).toString('utf8');
     const bundle = JSON.parse(snapshot);
     if (!bundle?.slots || Array.isArray(bundle.slots) || typeof bundle.slots !== 'object' ||
         !Number.isInteger(bundle.active) || !Object.hasOwn(bundle.slots, bundle.active)) return false;
     return Object.entries(bundle.slots).every(([slot, save]) =>
       /^[1-9][0-9]{0,9}$/.test(slot) && Number(slot) <= 2147483647 &&
-      typeof save === 'string' && validSnapshot(save));
+      typeof save === 'string' && validSnapshot(save) && (!company || JSON.parse(save).schema === 3));
   } catch {
     return false;
   }
 }
 
-export default async function handler(req, res) {
+export default function handler(req,res) { return handleSave(req,res,false); }
+export async function handleSave(req, res, company) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Vary', 'Origin');
   const origin = req.headers.origin;
@@ -118,7 +122,7 @@ export default async function handler(req, res) {
     res.setHeader('Allow', 'GET, PUT, POST, OPTIONS');
     return respond(res, 405, { error: 'method' });
   }
-  let player, email, expiresAt, desktopKey, session;
+  let player, email, locale, expiresAt, desktopKey, session;
   const token = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(req.headers.authorization || '')?.[1];
   const digest = value => createHash('sha256').update(value).digest('hex');
   const now = Math.floor(Date.now()/1000);
@@ -199,6 +203,7 @@ export default async function handler(req, res) {
       player = 'google:' + createHash('sha256').update(payload.sub).digest('hex');
       desktopKey = createHash('sha256').update('google:' + payload.sub).digest('base64url');
       email = payload.email;
+      if (typeof payload.locale === "string") locale = payload.locale;
       expiresAt = payload.exp;
     } catch (error) {
       if (error instanceof TypeError || error.code === 'ERR_JWKS_TIMEOUT')
@@ -208,7 +213,7 @@ export default async function handler(req, res) {
   }
   const bundle = req.query.bundle === '1';
   const rawSlot = req.query.slot;
-  const slot = typeof rawSlot === 'string' && /^[1-9][0-9]{0,9}$/.test(rawSlot)
+  const slot = company ? -3 : typeof rawSlot === 'string' && /^[1-9][0-9]{0,9}$/.test(rawSlot)
     ? Number(rawSlot) : 0;
   if (slot > 2147483647 || (bundle && rawSlot !== undefined) ||
       (!bundle && slot === 0 && (rawSlot !== undefined || req.method === 'PUT'))) {
@@ -225,10 +230,10 @@ export default async function handler(req, res) {
           revision < 0 || revision >= Number.MAX_SAFE_INTEGER) {
         return respond(res, 400, { error: 'save' });
       }
-      if (Buffer.byteLength(snapshot, 'utf8') > maxSaveBytes) {
+      if (Buffer.byteLength(snapshot, 'utf8') > (company ? 4 : 1)*maxSaveBytes) {
         return respond(res, 413, { error: 'size' });
       }
-      if (!(bundle ? validBundle(snapshot) : validSnapshot(snapshot))) return respond(res, 400, { error: 'save' });
+      if (!(bundle ? validBundle(snapshot,company) : validSnapshot(snapshot))) return respond(res, 400, { error: 'save' });
       const db = await openDatabase();
       // Check ownership at commit, including requests already in flight at rotation.
       const guard = `(EXISTS (SELECT 1 FROM game_sessions WHERE player=? AND digest=? AND expires>unixepoch())
@@ -272,11 +277,12 @@ export default async function handler(req, res) {
       const download = req.query.snapshot === '1';
       const { rows: current } = await db.execute({
         sql: download
-          ? 'SELECT revision, updated_at, snapshot FROM cloud_saves WHERE player = ? AND slot = 0'
-          : 'SELECT revision, updated_at FROM cloud_saves WHERE player = ? AND slot = 0',
-        args: [player],
+          ? 'SELECT revision, updated_at, snapshot FROM cloud_saves WHERE player = ? AND slot = ?'
+          : 'SELECT revision, updated_at FROM cloud_saves WHERE player = ? AND slot = ?',
+        args: [player,slot],
       });
       let backup = current[0] ?? null;
+      if (company && !backup && download) return respond(res,404,{error:"missing"});
       if (!backup && download) {
         const { rows: legacy } = await db.execute({
           sql: 'SELECT slot, updated_at, snapshot FROM cloud_saves WHERE player = ? AND slot > 0 ORDER BY updated_at DESC, slot',
@@ -293,7 +299,7 @@ export default async function handler(req, res) {
         };
       }
       if (download) return respond(res, 200, { ...backup, email });
-      if (!backup) {
+      if (!backup && !company) {
         const { rows: legacy } = await db.execute({
           sql: 'SELECT MAX(updated_at) AS updated_at FROM cloud_saves WHERE player = ? AND slot > 0',
           args: [player],
@@ -303,7 +309,7 @@ export default async function handler(req, res) {
       return respond(res, 200, {
         backup,
         email,
-        profile: player, desktopKey, expiresAt,
+        profile: player, desktopKey, expiresAt, locale,
       });
     }
     if (slot === 0) {
